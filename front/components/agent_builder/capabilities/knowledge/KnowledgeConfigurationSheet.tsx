@@ -39,6 +39,7 @@ import {
   useDataSourceBuilderContext,
 } from "@app/components/data_source_view/context/DataSourceBuilderContext";
 import { getMCPServerNameForTemplateAction } from "@app/lib/actions/mcp_helper";
+import { SEARCH_SERVER_NAME } from "@app/lib/actions/mcp_internal_actions/constants";
 import { getMCPServerRequirements } from "@app/lib/actions/mcp_internal_actions/input_configuration";
 import type { MCPServerViewType } from "@app/lib/api/mcp";
 import type { TemplateActionPreset } from "@app/types";
@@ -54,17 +55,122 @@ interface KnowledgeConfigurationSheetProps {
   presetActionData?: TemplateActionPreset;
 }
 
+type GetKnowledgeDefaultValuesOptions = {
+  action: AgentBuilderAction | null;
+  mcpServerViews: MCPServerViewType[];
+  presetActionData?: TemplateActionPreset;
+  isEditing: boolean;
+};
+function getKnowledgeDefaultValues({
+  action,
+  mcpServerViews,
+  presetActionData,
+  isEditing,
+}: GetKnowledgeDefaultValuesOptions) {
+  const dataSourceConfigurations =
+    action?.configuration?.dataSourceConfigurations;
+  const tablesConfigurations = action?.configuration?.tablesConfigurations;
+
+  // Use either data source or tables configurations - they're mutually exclusive
+  const configurationToUse = dataSourceConfigurations || tablesConfigurations;
+
+  const dataSourceTree =
+    configurationToUse && action
+      ? transformSelectionConfigurationsToTree(configurationToUse)
+      : { in: [], notIn: [] };
+
+  const selectedMCPServerView = (() => {
+    if (isEditing && action?.type === "MCP") {
+      return mcpServerViews.find(
+        (view) => view.sId === action.configuration.mcpServerViewId
+      );
+    }
+
+    if (presetActionData) {
+      const targetServerName =
+        getMCPServerNameForTemplateAction(presetActionData);
+      return mcpServerViews.find(
+        (view) => view.server.name === targetServerName
+      );
+    }
+
+    return mcpServerViews.find(
+      (view) => view.server.name === SEARCH_SERVER_NAME
+    );
+  })();
+
+  console.log("SELECTED MCP", selectedMCPServerView);
+  const storedName =
+    action?.name ??
+    presetActionData?.name ??
+    selectedMCPServerView?.name ??
+    selectedMCPServerView?.server.name ??
+    "";
+
+  // Convert stored name to user-friendly format for display
+  const defaultName = storedName ? nameToDisplayFormat(storedName) : "";
+
+  const defaultDescription =
+    action?.description ?? presetActionData?.description ?? "";
+
+  return {
+    sources: dataSourceTree,
+    description: defaultDescription,
+    configuration:
+      action?.configuration ?? getDefaultConfiguration(selectedMCPServerView),
+    mcpServerView: selectedMCPServerView ?? null,
+    name: defaultName,
+  };
+}
+
+const getInitialPageId = (isEditing: boolean) => {
+  if (isEditing) {
+    return CONFIGURATION_SHEET_PAGE_IDS.CONFIGURATION;
+  }
+  return CONFIGURATION_SHEET_PAGE_IDS.DATA_SOURCE_SELECTION;
+};
+
 export function KnowledgeConfigurationSheet({
-  onSave,
-  onClose,
+  action,
+  ...props
+}: KnowledgeConfigurationSheetProps) {
+  const open = action !== null;
+
+  // Custom open hook to only have debounce when we close.
+  // We use this value to unmount the Sheet Content, and we need
+  // debounce when closing to avoid messing up the closing animation.
+  // 300ms is vibe based.
+  const [debouncedOpen, setDebouncedOpen] = useState(() => open);
+  useEffect(() => {
+    if (open) {
+      setDebouncedOpen(true);
+    } else {
+      setTimeout(() => {
+        setDebouncedOpen(false);
+      }, 300);
+    }
+  }, [open]);
+
+  return (
+    <MultiPageSheet open={open} onOpenChange={props.onClose}>
+      {debouncedOpen && (
+        <KnowledgeConfigurationSheetForm action={action} {...props} />
+      )}
+    </MultiPageSheet>
+  );
+}
+
+type KnowledgeConfigurationSheetFormProps = KnowledgeConfigurationSheetProps;
+function KnowledgeConfigurationSheetForm({
   action,
   actions,
   isEditing,
   mcpServerViews,
-  getAgentInstructions,
   presetActionData,
-}: KnowledgeConfigurationSheetProps) {
-  const open = action !== null;
+  getAgentInstructions,
+  onClose,
+  onSave,
+}: KnowledgeConfigurationSheetFormProps) {
   const { spaces } = useSpacesContext();
   const { supportedDataSourceViews } = useDataSourceViewsContext();
 
@@ -115,118 +221,34 @@ export function KnowledgeConfigurationSheet({
     onClose();
   };
 
-  // Custom open hook to only have debounce when we close.
-  // We use this value to unmount the Sheet Content, and we need
-  // debounce when closing to avoid messing up the closing animation.
-  // 300ms is vibe based.
-  const [debouncedOpen, setDebouncedOpen] = useState(() => open);
-  useEffect(() => {
-    if (open) {
-      setDebouncedOpen(true);
-    } else {
-      setTimeout(() => {
-        setDebouncedOpen(false);
-      }, 300);
-    }
-  }, [open]);
-
   // Memoize default values based on action (React Hook Form best practice)
   const defaultValues = useMemo(() => {
-    const dataSourceConfigurations =
-      action?.configuration?.dataSourceConfigurations;
-    const tablesConfigurations = action?.configuration?.tablesConfigurations;
-
-    // Use either data source or tables configurations - they're mutually exclusive
-    const configurationToUse = dataSourceConfigurations || tablesConfigurations;
-
-    const dataSourceTree =
-      configurationToUse && action
-        ? transformSelectionConfigurationsToTree(configurationToUse)
-        : { in: [], notIn: [] };
-
-    const selectedMCPServerView = (() => {
-      if (isEditing && action?.type === "MCP") {
-        return mcpServerViews.find(
-          (view) => view.sId === action.configuration.mcpServerViewId
-        );
-      }
-
-      if (presetActionData) {
-        const targetServerName =
-          getMCPServerNameForTemplateAction(presetActionData);
-        return mcpServerViews.find(
-          (view) => view.server.name === targetServerName
-        );
-      }
-
-      return mcpServerViews.find((view) => view.server.name === "search");
-    })();
-
-    const storedName =
-      action?.name ??
-      presetActionData?.name ??
-      selectedMCPServerView?.name ??
-      selectedMCPServerView?.server.name ??
-      "";
-
-    // Convert stored name to user-friendly format for display
-    const defaultName = storedName ? nameToDisplayFormat(storedName) : "";
-
-    const defaultDescription =
-      action?.description ?? presetActionData?.description ?? "";
-
-    return {
-      sources: dataSourceTree,
-      description: defaultDescription,
-      configuration:
-        action?.configuration ?? getDefaultConfiguration(selectedMCPServerView),
-      mcpServerView: selectedMCPServerView ?? null,
-      name: defaultName,
-    };
+    return getKnowledgeDefaultValues({
+      action,
+      mcpServerViews,
+      isEditing,
+      presetActionData,
+    });
   }, [action, mcpServerViews, isEditing, presetActionData]);
 
   const form = useForm<CapabilityFormData>({
     resolver: zodResolver(capabilityFormSchema),
     defaultValues,
   });
-  const { reset } = form;
-
-  // Reset form when defaultValues change (e.g., when editing different actions)
-  useEffect(() => {
-    reset(defaultValues);
-  }, [defaultValues, reset]);
-
-  const handleOpenChange = (newOpen: boolean) => {
-    if (!newOpen) {
-      onClose();
-      form.reset(defaultValues);
-    }
-  };
-
-  const getInitialPageId = () => {
-    if (isEditing) {
-      return CONFIGURATION_SHEET_PAGE_IDS.CONFIGURATION;
-    }
-    return CONFIGURATION_SHEET_PAGE_IDS.DATA_SOURCE_SELECTION;
-  };
 
   return (
-    <MultiPageSheet open={open} onOpenChange={handleOpenChange}>
-      <FormProvider {...form}>
-        {debouncedOpen && (
-          <DataSourceBuilderProvider
-            spaces={spaces}
-            initialPageId={getInitialPageId()}
-          >
-            <KnowledgeConfigurationSheetContent
-              onSave={form.handleSubmit(handleSave)}
-              onClose={onClose}
-              getAgentInstructions={getAgentInstructions}
-            />
-          </DataSourceBuilderProvider>
-        )}
-      </FormProvider>
-    </MultiPageSheet>
+    <FormProvider {...form}>
+      <DataSourceBuilderProvider
+        spaces={spaces}
+        initialPageId={getInitialPageId(isEditing)}
+      >
+        <KnowledgeConfigurationSheetContent
+          onSave={form.handleSubmit(handleSave)}
+          onClose={onClose}
+          getAgentInstructions={getAgentInstructions}
+        />
+      </DataSourceBuilderProvider>
+    </FormProvider>
   );
 }
 
